@@ -34,6 +34,16 @@
       <label>下一条开始前等待（秒）<input id="gapSec" type="number" min="0.3" max="5" step="0.1" value="0.8"></label>
     </div>
     <p class="hint">录音前会先测约0.3秒环境噪声，再判断说话与停顿。自动停止后保留前后各约0.3秒空白，不剪声音。随时按“停止”或空格键可手动结束。</p>
+    <h3>话筒与音响</h3>
+    <label>话筒（输入）<select id="micSel"><option value="">系统默认</option></select></label>
+    <label>音响（试听输出）<select id="spkSel"><option value="">系统默认</option></select></label>
+    <div class="btns"><button id="btnDevices">刷新设备列表</button></div>
+    <p class="hint" id="devHint">第一次需先“测试麦克风”并允许权限，才能看到设备名称。插上外接话筒或耳机后，请点“刷新设备列表”。</p>
+    <h3>录音处理</h3>
+    <label class="chk"><input type="checkbox" id="procAGC"> 自动增益（声音忽大忽小时可开）</label>
+    <label class="chk"><input type="checkbox" id="procNS"> 降噪（环境吵时可开；会改变音质）</label>
+    <label class="chk"><input type="checkbox" id="procEC"> 回声消除（一般不需要）</label>
+    <p class="hint">语音研究建议全部关闭，用原始声音。每条录音保存后会检查音量：太小或破音会提示重录。</p>
     <div class="info" id="taskInfo"></div>
     <div class="info" id="storeInfo"></div>
     <div class="btns">

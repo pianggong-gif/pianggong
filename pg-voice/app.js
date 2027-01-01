@@ -6,7 +6,7 @@
  * 存储：IndexedDB（本机，库名 pg-voice，与 1.0.5 兼容），刷新或退出后可继续
  */
 'use strict';
-const APP_VERSION = '1.2.3';
+const APP_VERSION = '1.2.4';
 const TASKS_URL = 'data/tasks.json';
 const NAS_DEFAULT = 'https://ug.link/dxp8800plus-0fd/filemgr/collect-invite/?id=011466736dc14620a1eb0e848aa92205';
 const $ = s => document.querySelector(s);
@@ -40,7 +40,7 @@ const DB = {
 /* ---------------- 状态 ---------------- */
 const S = {
   data: null, groups: [], items: [], byGroup: {}, byId: {},
-  spk: 'ZSK', hf: { on: false, sil: 1.2, gap: 0.8 }, nas: NAS_DEFAULT,
+  spk: 'ZSK', hf: { on: false, sil: 1.2, gap: 0.8 }, nas: NAS_DEFAULT, dev: { mic: '', spk: '' }, proc: { agc: false, ns: false, ec: false },
   kind: 'sentence', g: null, idx: 0,
   edits: {}, status: {},
   audio: { stream: null, ctx: null, src: null, node: null, sink: null, chunks: [], rec: false, t0: 0, raf: 0, level: 0, track: null, frames: 0, mode: '', vad: null },
@@ -75,7 +75,7 @@ async function boot() {
   S.groups = S.data.groups; S.items = S.data.items;
   for (const it of S.items) { (S.byGroup[it.g] ||= []).push(it); S.byId[it.id] = it; }
   const prof = (await DB.get('meta', 'profile')) || {};
-  S.spk = prof.spk || 'ZSK'; if (prof.hf) S.hf = prof.hf; if (prof.nas) S.nas = prof.nas;
+  S.spk = prof.spk || 'ZSK'; if (prof.hf) S.hf = prof.hf; if (prof.nas) S.nas = prof.nas; if (prof.dev) S.dev = prof.dev; if (prof.proc) S.proc = prof.proc;
   const oldVer = (await DB.get('meta', 'taskVersion'))?.v;
   await DB.put('meta', { key: 'taskVersion', v: S.data.version });
   $('#taskInfo').innerHTML = `调查清单：${esc(S.data.title)}　版本 ${esc(S.data.version)}<br>句子 ${S.data.counts.sentences} 条，词语 ${S.data.counts.words} 条，共 ${S.groups.length} 组` + (oldVer && oldVer !== S.data.version ? `<br><b>清单已从 ${esc(oldVer)} 更新；已录内容按编号保留。</b>` : '');
@@ -90,12 +90,14 @@ async function storeInfo(persisted) {
   if (navigator.storage?.estimate) { const e = await navigator.storage.estimate(); t += `　已用 ${(e.usage / 1048576).toFixed(1)} MB / 可用约 ${(e.quota / 1073741824).toFixed(1)} GB`; }
   $('#storeInfo').textContent = t;
 }
-async function saveProfile() { await DB.put('meta', { key: 'profile', spk: S.spk, hf: S.hf, nas: S.nas }); }
+async function saveProfile() { await DB.put('meta', { key: 'profile', spk: S.spk, hf: S.hf, nas: S.nas, dev: S.dev, proc: S.proc }); }
 
 /* ---------------- 设置 ---------------- */
 function openSetup() {
   $('#setup').classList.remove('hidden'); $('#main').classList.add('hidden');
   $('#spk').value = S.spk; $('#handsfree').checked = S.hf.on; $('#silSec').value = S.hf.sil; $('#gapSec').value = S.hf.gap; $('#nasUrl').value = S.nas;
+  $('#procAGC').checked = S.proc.agc; $('#procNS').checked = S.proc.ns; $('#procEC').checked = S.proc.ec;
+  listDevices();
 }
 async function saveSetup() {
   const spk = safeId($('#spk').value);
@@ -103,6 +105,8 @@ async function saveSetup() {
   const changed = spk !== S.spk; S.spk = spk;
   S.hf = { on: $('#handsfree').checked, sil: Math.min(4, Math.max(0.6, +$('#silSec').value || 1.2)), gap: Math.min(5, Math.max(0.3, +$('#gapSec').value || 0.8)) };
   const u = $('#nasUrl').value.trim(); S.nas = /^https:\/\//.test(u) ? u : NAS_DEFAULT;
+  const dev = { mic: $('#micSel').value, spk: $('#spkSel').value }, proc = { agc: $('#procAGC').checked, ns: $('#procNS').checked, ec: $('#procEC').checked };
+  if (JSON.stringify(dev) !== JSON.stringify(S.dev) || JSON.stringify(proc) !== JSON.stringify(S.proc)) { S.dev = dev; S.proc = proc; releaseMic(); }
   await saveProfile();
   if (changed) await loadStatus();
   openMain(await DB.get('meta', 'last|' + S.spk));
@@ -294,8 +298,12 @@ async function ensureAudio() {
     micStatus('正在请求麦克风权限… 请查看浏览器是否弹出“允许”。');
     const cleanStream = st => st?.getTracks().forEach(t => t.stop());
     const ask = audio => timeout(navigator.mediaDevices.getUserMedia({ audio }), 20000, '等待麦克风授权超时。请检查浏览器网站权限和系统设置中的麦克风权限。', cleanStream);
-    try { A.stream = await ask({ channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false }); }
-    catch (e) { if (e.name !== 'OverconstrainedError' && e.name !== 'ConstraintNotSatisfiedError' && e.name !== 'TypeError') throw e; A.stream = await ask(true); }
+    try { A.stream = await ask(micConstraints(true)); }
+    catch (e) {
+      if (e.name !== 'OverconstrainedError' && e.name !== 'ConstraintNotSatisfiedError' && e.name !== 'TypeError' && e.name !== 'NotFoundError') throw e;
+      if (S.dev.mic) { A.devWarn = '所选话筒未找到，已改用系统默认话筒。'; try { A.stream = await ask(micConstraints(false)); } catch (_) { A.stream = await ask(true); } }
+      else A.stream = await ask(true);
+    }
     A.track = A.stream.getAudioTracks()[0];
     if (!A.track) throw new Error('浏览器未返回音频轨道');
     await timeout(resume, 5000, '音频系统没有启动，请重新点击录音。');
@@ -336,6 +344,40 @@ async function ensureAudio() {
     showFormat(); drawMeter();
   } catch (e) { cleanAudio(); throw e; }
 }
+
+/* ---------------- 话筒与音响 ---------------- */
+async function listDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) { $('#devHint').textContent = '本浏览器不能列出设备，使用系统默认话筒。'; return; }
+  let ds = [];
+  try { ds = await navigator.mediaDevices.enumerateDevices(); } catch (_) {}
+  const fill = (sel, kind, cur, noun) => {
+    const list = ds.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
+    sel.innerHTML = '<option value="">系统默认</option>' + list.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || noun + ' ' + (i + 1))}</option>`).join('');
+    if (cur && !list.some(d => d.deviceId === cur)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(cur)}">（上次选择的设备，现在未连接）</option>`);
+    sel.value = cur || '';
+    return list;
+  };
+  const mics = fill($('#micSel'), 'audioinput', S.dev.mic, '话筒');
+  const canSink = 'setSinkId' in HTMLMediaElement.prototype;
+  fill($('#spkSel'), 'audiooutput', S.dev.spk, '音响');
+  $('#spkSel').disabled = !canSink;
+  const noLabel = mics.length && !mics[0].label;
+  $('#devHint').textContent = (noLabel ? '请先点“测试麦克风”并允许权限，才能显示设备名称。' : `找到话筒 ${mics.length} 个。`) +
+    (canSink ? '' : ' 本浏览器不能在网页里选音响（iPhone 请在控制中心切换输出；安卓按系统设置）。') + ' 改完请点“保存”。';
+}
+function micConstraints(withDevice) {
+  const c = { channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, echoCancellation: S.proc.ec, noiseSuppression: S.proc.ns, autoGainControl: S.proc.agc };
+  if (withDevice && S.dev.mic) c.deviceId = { exact: S.dev.mic };
+  return c;
+}
+function levelCheck(pcm) {
+  let peak = 0, sum = 0, clip = 0;
+  for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]); if (v > peak) peak = v; sum += v * v; if (v > 0.98) clip++; }
+  const rms = Math.sqrt(sum / Math.max(1, pcm.length));
+  if (clip > pcm.length * 0.0005 || peak >= 0.999) return { warn: '声音过大，有破音。请离话筒远一点或调低话筒音量后重录。', peak, rms };
+  if (peak < 0.08) return { warn: '声音很小。请靠近话筒、换话筒，或在设置里开“自动增益”后重录。', peak, rms };
+  return { warn: '', peak, rms };
+}
 async function testMic() {
   if (S.busy || S.audio.rec) return;
   S.busy = true; $('#btnMicTest').disabled = true; $('#btnSaveSetup').disabled = true;
@@ -345,7 +387,8 @@ async function testMic() {
     const A = S.audio; let peak = 0;
     micStatus('麦克风已连接。请说一句话，正在检测音量（3秒）…');
     for (let i = 0; i < 30; i++) { await new Promise(r => setTimeout(r, 100)); peak = Math.max(peak, A.level); $('#micTestBar').style.width = Math.min(100, A.level * 400) + '%'; }
-    micStatus((peak > 0.003 ? '麦克风测试成功，已检测到声音。' : '麦克风已连接，但声音很小，请检查是否静音。') + ' ' + fmtText() + '（' + A.mode + '）');
+    listDevices();
+    micStatus((A.devWarn ? A.devWarn + ' ' : '') + (peak > 0.003 ? '麦克风测试成功，已检测到声音。' : '麦克风已连接，但声音很小，请检查是否静音。') + ' ' + fmtText() + '（' + A.mode + '）');
   } catch (e) { micStatus(micError(e), true); }
   finally { S.busy = false; $('#btnMicTest').disabled = false; $('#btnSaveSetup').disabled = false; cleanAudio(); $('#micTestBar').style.width = '0%'; }
 }
@@ -354,7 +397,7 @@ function fmtText() {
   const st = A.track?.getSettings ? A.track.getSettings() : {};
   const yn = v => v == null ? '未报告' : v ? '开' : '关';
   return `实际录音格式：${A.ctx.sampleRate} Hz · 16 bit · 单声道 · PCM WAV` + (A.ctx.sampleRate === 48000 ? '' : '（本机不支持48kHz，已按设备采样率录音）') +
-    `　麦克风：${st.sampleRate ? st.sampleRate + ' Hz' : '采样率未报告'}，回声消除 ${yn(st.echoCancellation)}，降噪 ${yn(st.noiseSuppression)}，自动增益 ${yn(st.autoGainControl)}`;
+    `　话筒：${esc(A.track?.label || '默认')}，${st.sampleRate ? st.sampleRate + ' Hz' : '采样率未报告'}，回声消除 ${yn(st.echoCancellation)}，降噪 ${yn(st.noiseSuppression)}，自动增益 ${yn(st.autoGainControl)}`;
 }
 function showFormat() { $('#fmt').textContent = fmtText() + (S.audio.mode ? '（' + S.audio.mode + '）' : ''); }
 function drawMeter() {
@@ -440,18 +483,20 @@ async function stopRec(auto = false, noSpeech = false) {
     const st = A.track?.getSettings ? A.track.getSettings() : {};
     const rec = { key: spk + '|' + it.id + '|' + take, spk, id: it.id, g: it.g, take, wav: wav.buffer, sr, bits: 16, ch: 1, dur, at: new Date().toISOString(), exported: false, auto: !!auto,
       prompt: { t: it.t, py: it.py, ipa: it.ipa, taskVersion: S.data.version },
-      mic: { sampleRate: st.sampleRate || null, echoCancellation: st.echoCancellation ?? null, noiseSuppression: st.noiseSuppression ?? null, autoGainControl: st.autoGainControl ?? null } };
+      level: (l => ({ peak: +l.peak.toFixed(4), rms: +l.rms.toFixed(4), warn: l.warn || null }))(levelCheck(pcm)), mic: { label: A.track?.label || null, deviceId: st.deviceId || null, sampleRate: st.sampleRate || null, echoCancellation: st.echoCancellation ?? null, noiseSuppression: st.noiseSuppression ?? null, autoGainControl: st.autoGainControl ?? null } };
     const status = { key: spk + '|' + it.id, spk, id: it.id, g: it.g, state: 'done', take, dur, sr, at: rec.at };
     await new Promise((resolve, reject) => { const tx = DB.db.transaction(['takes', 'status'], 'readwrite'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); tx.objectStore('takes').put(rec); tx.objectStore('status').put(status); });
     S.status[it.id] = status; S.last = { id: it.id, take };
-    micStatus('录音已保存：' + it.id + '，第 ' + take + ' 次。');
+    const lv = rec.level;
+    micStatus('录音已保存：' + it.id + '，第 ' + take + ' 次。' + (lv.warn ? ' ⚠ ' + lv.warn : ''), !!lv.warn);
+    if (lv.warn && S.hf.on && auto) { auto = false; setHf('⚠ ' + lv.warn + ' 连续录音已暂停。'); }
     $('#timer').textContent = dur.toFixed(1) + ' s';
     fillGroups();
     if (S.hf.on && auto) {
       const i = nextTodoIdx();
       if (i < 0) setHf('本组已全部录完。');
       else { S.idx = i; continueHf = true; }
-    } else { setHf(''); if ($('#autoNext').checked && S.idx < S.byGroup[S.g].length - 1) S.idx++; }
+    } else if (!lv.warn) { setHf(''); if ($('#autoNext').checked && S.idx < S.byGroup[S.g].length - 1) S.idx++; }
   } catch (e) { micStatus('录音保存失败，请重录或检查存储空间：' + e.message, true); }
   finally {
     S.capture = null; S.busy = false; $('#btnRec').disabled = false; lockRecording(false);
@@ -491,6 +536,7 @@ async function play() {
   stopPlay();
   cleanAudio();   // 先关麦克风：iPhone 开着麦克风时声音会很小或从听筒出
   const a = new Audio(S.pre.url); S.playing = a;
+  if (S.dev.spk && a.setSinkId) a.setSinkId(S.dev.spk).catch(() => {});
   a.play().then(() => micStatus('正在试听：' + k.id + ' 第 ' + k.take + ' 次')).catch(e => micStatus('无法播放：' + (e.message || e.name) + '。请把手机静音开关关掉、调大音量后再试。', true));
 }
 function playRef() { const it = cur(); if (!it.ref) return; stopPlay(); const a = new Audio(it.ref); S.playing = a; a.play(); }
@@ -533,7 +579,7 @@ function jump(id) {
 
 /* ---------------- 导出 ---------------- */
 const CSV = rows => '\ufeff' + rows.map(r => r.map(v => { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(',')).join('\r\n');
-const HEAD = ['文件名', '语料ID', '组', '组内序号', '朗读正文（录音时）', '平江拼音', 'IPA', '录音次数', '状态', '跳过原因', '备注', '采样率Hz', '位深bit', '声道', '时长秒', '录音时间', '说话人ID', '自动停止'];
+const HEAD = ['文件名', '语料ID', '组', '组内序号', '朗读正文（录音时）', '平江拼音', 'IPA', '录音次数', '状态', '跳过原因', '备注', '采样率Hz', '位深bit', '声道', '时长秒', '录音时间', '说话人ID', '自动停止', '话筒', '峰值', '音量提示'];
 const EDIT_HEAD = ['语料ID', '组', '原文', '修改正文', '原拼音', '修改拼音', '原IPA', '修改IPA', '理由', '修改时间'];
 const editRows = list => list.map(e => [e.id, e.group, e.original.t, e.t, e.original.py, e.py, e.original.ipa, e.ipa, e.note, e.at]);
 async function collectGroup(gid, onlyNew, allTakes, prefix) {
@@ -547,8 +593,8 @@ async function collectGroup(gid, onlyNew, allTakes, prefix) {
     for (const t of use) {
       const name = `${S.spk}_${it.id}_${pad2(t.take)}.wav`, isCur = t.take === st?.take, sp = t.prompt || it;
       files.push({ name: prefix + 'wav/' + name, data: new Uint8Array(t.wav) }); used.push(t);
-      rows.push([name, it.id, gid, it.n, sp.t, sp.py, sp.ipa, t.take, isCur ? '采用' : '旧录次', '', '', t.sr, 16, 1, t.dur.toFixed(3), t.at, S.spk, t.auto ? '是' : '否']);
-      man.push({ file: name, id: it.id, group: gid, n: it.n, text: sp.t, pinyin: sp.py, ipa: sp.ipa, promptVersion: t.prompt?.taskVersion || null, take: t.take, current: isCur, sampleRate: t.sr, bits: 16, channels: 1, duration: +t.dur.toFixed(3), recordedAt: t.at, autoStopped: !!t.auto, mic: t.mic });
+      rows.push([name, it.id, gid, it.n, sp.t, sp.py, sp.ipa, t.take, isCur ? '采用' : '旧录次', '', '', t.sr, 16, 1, t.dur.toFixed(3), t.at, S.spk, t.auto ? '是' : '否', t.mic?.label || '', t.level?.peak ?? '', t.level?.warn || '']);
+      man.push({ file: name, id: it.id, group: gid, n: it.n, text: sp.t, pinyin: sp.py, ipa: sp.ipa, promptVersion: t.prompt?.taskVersion || null, take: t.take, current: isCur, sampleRate: t.sr, bits: 16, channels: 1, duration: +t.dur.toFixed(3), recordedAt: t.at, autoStopped: !!t.auto, level: t.level || null, mic: t.mic });
     }
     if (st?.state === 'skip' && (!onlyNew || !st.exported)) {
       rows.push(['', it.id, gid, it.n, effective(it).t, effective(it).py, effective(it).ipa, '', '跳过', reasonName(st.reason), st.note || '', '', '', '', '', st.at, S.spk, '']);
@@ -624,7 +670,8 @@ async function deleteGroup() {
 function bindUI() {
   $('#btnMenu').onclick = () => { if (S.audio.rec || S.busy) return; pauseHf(); $('#setup').classList.contains('hidden') ? openSetup() : openMain({ kind: S.kind, g: S.g, idx: S.idx }); };
   $('#btnSaveSetup').onclick = async () => { try { await saveSetup(); } catch (e) { micStatus('无法保存设置：' + e.message, true); } };
-  $('#btnMicTest').onclick = testMic;
+  $('#btnMicTest').onclick = testMic; $('#btnDevices').onclick = listDevices;
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (!$('#setup').classList.contains('hidden')) listDevices(); });
   $('#kind').onchange = () => { pauseHf(); S.kind = $('#kind').value; S.g = S.groups.find(g => g.kind === S.kind).id; fillGroups(); selectGroup($('#group').value); };
   $('#group').onchange = () => { pauseHf(); selectGroup($('#group').value); };
   $('#btnEdit').onclick = editCurrent; $('#btnRec').onclick = () => { if (S.hfTimer) { pauseHf('连续录音已暂停。'); render(); return; } toggleRec(); };
