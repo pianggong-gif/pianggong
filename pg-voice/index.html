@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2c6298">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="平江话录音">
+<meta name="robots" content="noindex,nofollow">
+<title>平江话录音 · 研究者版</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>平江话录音</b><span class="sub">研究者版 · 本机保存 / 绿联收集</span></div>
+  <button id="btnMenu" class="ghost">设置</button>
+</header>
+
+<main>
+  <section id="loading" class="card">正在载入调查清单…</section>
+
+  <!-- 设置 -->
+  <section id="setup" class="card hidden">
+    <h2>设置</h2>
+    <label>说话人ID（用于文件名：字母、数字、短横线）<input id="spk" maxlength="16" value="ZSK" autocomplete="off"></label>
+    <h3>连续录音（免手动）</h3>
+    <label class="chk"><input type="checkbox" id="handsfree"> 开启：保存后自动进入下一条并开始录音；说完停顿后自动停止</label>
+    <div class="row2">
+      <label>停顿多久算说完（秒）<input id="silSec" type="number" min="0.6" max="4" step="0.1" value="1.2"></label>
+      <label>下一条开始前等待（秒）<input id="gapSec" type="number" min="0.3" max="5" step="0.1" value="0.8"></label>
+    </div>
+    <p class="hint">录音前会先测约0.3秒环境噪声，再判断说话与停顿。自动停止后保留前后各约0.3秒空白，不剪声音。随时按“停止”或空格键可手动结束。</p>
+    <div class="info" id="taskInfo"></div>
+    <div class="info" id="storeInfo"></div>
+    <div class="btns">
+      <button id="btnSaveSetup" class="primary">保存</button>
+      <button id="btnMicTest">测试麦克风</button>
+    </div>
+    <div class="info" id="micInfo" role="status" aria-live="polite"></div>
+    <div class="progress" aria-label="麦克风测试音量"><div id="micTestBar"></div></div>
+    <p class="hint">安卓请用 Chrome 打开；iPhone 请用 Safari，并“添加到主屏幕”。测试时请说一句话。</p>
+    <label>绿联收集页网址<input id="nasUrl" autocomplete="off"></label>
+    <details>
+      <summary>备份与删除</summary>
+      <div class="btns">
+        <button id="btnExportAllNew">导出全部未导出的录音（按组分ZIP）</button>
+        <button id="btnExportAll">导出进度记录（JSON）</button>
+        <button id="btnDeleteGroup" class="danger">删除本组录音</button>
+      </div>
+      <p class="hint">录音只保存在本机浏览器，不会上传。清除浏览器数据会删除录音，请定期导出备份。</p>
+    </details>
+  </section>
+
+  <!-- 主界面 -->
+  <section id="main" class="hidden">
+    <div class="card">
+      <div class="total" id="total"></div>
+      <div class="row2">
+        <label>类别
+          <select id="kind"><option value="sentence">句子</option><option value="word">词语</option></select>
+        </label>
+        <label>组
+          <select id="group"></select>
+        </label>
+      </div>
+      <div class="search">
+        <input id="q" placeholder="搜索编号或文字，如 SENT-HX-009、礼拜" autocomplete="off">
+        <button id="btnSearch">搜</button>
+      </div>
+      <div id="results" class="results hidden"></div>
+      <div class="progress"><div id="bar"></div></div>
+      <div class="meta" id="groupMeta"></div>
+    </div>
+
+    <div class="card item">
+      <div class="itemhead"><span id="itemId" class="mono"></span><span id="itemPos"></span></div>
+      <div id="role" class="role"></div>
+      <div id="prev" class="ctx"></div>
+      <div id="text" class="text"></div>
+      <div id="py" class="py"></div>
+      <div id="ipa" class="ipa"></div>
+      <div id="gloss" class="gloss"></div>
+      <div id="editMark" class="edited hidden"></div>
+      <div id="next" class="ctx"></div>
+      <div id="state" class="state"></div>
+
+      <div class="rec">
+        <canvas id="meter" width="300" height="24"></canvas>
+        <span id="timer" class="mono">0.0 s</span>
+      </div>
+      <div id="hfState" class="hf hidden"></div>
+      <div class="btns big">
+        <button id="btnRec" class="primary">● 录音</button>
+        <button id="btnPlay" disabled>▶ 试听</button>
+        <button id="btnRef" class="hidden">▶ 示范</button>
+      </div>
+      <div class="btns">
+        <button id="btnPrev">‹ 上一条</button>
+        <button id="btnSkip">跳过</button>
+        <button id="btnNext">下一条 ›</button>
+        <button id="btnNextTodo">下一条未录</button>
+        <button id="btnEdit">修改本条</button>
+      </div>
+      <div class="btns small">
+        <label class="chk"><input type="checkbox" id="autoNext" checked> 录完自动下一条</label>
+        <label class="chk"><input type="checkbox" id="showIpa" checked> 显示IPA</label>
+        <label class="chk"><input type="checkbox" id="hfQuick"> 连续录音</label>
+      </div>
+      <div class="info" id="recordStatus" role="status" aria-live="polite"></div>
+      <div class="info" id="fmt"></div>
+    </div>
+
+    <div class="card">
+      <h3>导出本组 / 绿联收集</h3>
+      <label class="chk"><input type="checkbox" id="onlyNew" checked> 只导出上次导出后的新录音</label>
+      <label class="chk"><input type="checkbox" id="allTakes"> 包含重录前的旧录次</label>
+      <div class="btns"><button id="btnExport" class="primary">下载本组 ZIP</button><button id="btnShareZip">分享 ZIP</button></div>
+      <div class="btns"><a id="nasLink" class="collect-link" target="_blank" rel="noopener noreferrer">打开绿联收集</a></div>
+      <p class="hint">先下载 ZIP，再打开绿联收集页，按页面提示输入收集密码，选刚下载的 ZIP 提交。确认 NAS 收到后再清理本机录音。目前不是自动上传。</p>
+      <div class="info" id="exportInfo"></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="editDlg">
+  <form method="dialog">
+    <h3>修改本条</h3>
+    <p class="hint" id="editOriginal"></p>
+    <label>朗读正文<textarea id="editText" rows="3"></textarea></label>
+    <label>平江拼音<textarea id="editPy" rows="2"></textarea></label>
+    <label>IPA<textarea id="editIpa" rows="2"></textarea></label>
+    <label>修改理由（可不填）<textarea id="editNote" rows="2"></textarea></label>
+    <p class="hint">修改只存在本机，编号不变；每条录音按录音当时的文字导出。修改会随 ZIP 导出为“例句修改.csv”，可据此改回清单。</p>
+    <div class="btns"><button value="cancel">取消</button><button value="restore">恢复原文</button><button value="ok" class="primary">保存修改</button></div>
+  </form>
+</dialog>
+
+<dialog id="skipDlg">
+  <form method="dialog">
+    <h3>跳过原因</h3>
+    <label><input type="radio" name="r" value="LATER" checked> 以后再录</label>
+    <label><input type="radio" name="r" value="NOT_LOCAL"> 平江话不这样说</label>
+    <label><input type="radio" name="r" value="TEXT_ERROR"> 正文有误，需修改</label>
+    <label><input type="radio" name="r" value="OTHER"> 其他</label>
+    <input id="skipNote" placeholder="备注（如正确说法）">
+    <div class="btns"><button value="cancel">取消</button><button value="ok" class="primary">跳过</button></div>
+  </form>
+</dialog>
+
+<footer>静岡大学 · 話林研 <span id="ver"></span></footer>
+<script src="zip.js"></script>
+<script src="wav.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
