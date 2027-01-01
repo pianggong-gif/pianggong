@@ -6,7 +6,7 @@
  * 存储：IndexedDB（本机，库名 pg-voice，与 1.0.5 兼容），刷新或退出后可继续
  */
 'use strict';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const TASKS_URL = 'data/tasks.json';
 const NAS_DEFAULT = 'https://ug.link/dxp8800plus-0fd/filemgr/collect-invite/?id=011466736dc14620a1eb0e848aa92205';
 const $ = s => document.querySelector(s);
@@ -44,7 +44,7 @@ const S = {
   kind: 'sentence', g: null, idx: 0,
   edits: {}, status: {},
   audio: { stream: null, ctx: null, src: null, node: null, sink: null, chunks: [], rec: false, t0: 0, raf: 0, level: 0, track: null, frames: 0, mode: '', vad: null },
-  playing: null, busy: false, capture: null, hfTimer: 0,
+  playing: null, pre: null, last: null, busy: false, capture: null, hfTimer: 0,
 };
 const pad2 = n => String(n).padStart(2, '0');
 const safeId = s => (s || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 16);
@@ -167,7 +167,10 @@ function render() {
   else if (st?.state === 'skip') { el.textContent = `↷ 已跳过：${reasonName(st.reason)}${st.note ? '（' + st.note + '）' : ''}`; el.classList.add('skip'); }
   else el.textContent = '未录';
   const locked = S.audio.rec || S.busy;
-  $('#btnPlay').disabled = locked || st?.state !== 'done';
+  const pk = playKey(it);
+  $('#btnPlay').disabled = locked || !pk;
+  $('#btnPlay').textContent = pk && pk.id !== it.id ? '▶ 试听上一条' : '▶ 试听';
+  preload(pk);
   $('#btnRef').classList.toggle('hidden', !it.ref);
   if (!S.audio.rec) $('#btnRec').textContent = st?.state === 'done' ? '● 重新录音' : '● 录音';
   $('#btnPrev').disabled = locked || S.idx === 0; $('#btnNext').disabled = locked || S.idx >= arr.length - 1;
@@ -396,7 +399,7 @@ async function stopRec(auto = false, noSpeech = false) {
       mic: { sampleRate: st.sampleRate || null, echoCancellation: st.echoCancellation ?? null, noiseSuppression: st.noiseSuppression ?? null, autoGainControl: st.autoGainControl ?? null } };
     const status = { key: spk + '|' + it.id, spk, id: it.id, g: it.g, state: 'done', take, dur, sr, at: rec.at };
     await new Promise((resolve, reject) => { const tx = DB.db.transaction(['takes', 'status'], 'readwrite'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); tx.objectStore('takes').put(rec); tx.objectStore('status').put(status); });
-    S.status[it.id] = status;
+    S.status[it.id] = status; S.last = { id: it.id, take };
     micStatus('录音已保存：' + it.id + '，第 ' + take + ' 次。');
     $('#timer').textContent = dur.toFixed(1) + ' s';
     fillGroups();
@@ -416,12 +419,35 @@ async function stopRec(auto = false, noSpeech = false) {
     }
   }
 }
+// 试听：本条已录则放本条；否则放刚保存的上一条（连续录音时有用）。
+// 录音数据先在画面切换时读好，点击时同步播放（iPhone 需要在点击当下开始播放）。
+function playKey(it) {
+  const st = S.status[it.id];
+  if (st?.state === 'done') return { id: it.id, take: st.take };
+  if (S.last && S.status[S.last.id]?.state === 'done') return S.last;
+  return null;
+}
+async function preload(k) {
+  const key = k ? `${S.spk}|${k.id}|${k.take}` : '';
+  if (S.pre?.key === key) return;
+  if (S.pre?.url) URL.revokeObjectURL(S.pre.url);
+  S.pre = { key, url: null };
+  if (!k) return;
+  const t = await DB.get('takes', key);
+  if (S.pre.key !== key || !t) return;
+  S.pre.url = URL.createObjectURL(new Blob([t.wav], { type: 'audio/wav' }));
+}
 async function play() {
-  const it = cur(), st = S.status[it.id]; if (st?.state !== 'done') return;
-  const t = await DB.get('takes', `${S.spk}|${it.id}|${st.take}`); if (!t) return;
+  if (S.audio.rec || S.busy) return;
+  pauseHf();
+  const k = playKey(cur()); if (!k) return;
+  const key = `${S.spk}|${k.id}|${k.take}`;
+  if (S.pre?.key !== key || !S.pre.url) await preload(k);
+  if (!S.pre?.url) { micStatus('找不到这条录音。', true); return; }
   stopPlay();
-  const url = URL.createObjectURL(new Blob([t.wav], { type: 'audio/wav' }));
-  const a = new Audio(url); S.playing = a; a.onended = () => URL.revokeObjectURL(url); a.play();
+  cleanAudio();   // 先关麦克风：iPhone 开着麦克风时声音会很小或从听筒出
+  const a = new Audio(S.pre.url); S.playing = a;
+  a.play().then(() => micStatus('正在试听：' + k.id + ' 第 ' + k.take + ' 次')).catch(e => micStatus('无法播放：' + (e.message || e.name) + '。请把手机静音开关关掉、调大音量后再试。', true));
 }
 function playRef() { const it = cur(); if (!it.ref) return; stopPlay(); const a = new Audio(it.ref); S.playing = a; a.play(); }
 function stopPlay() { if (S.playing) { S.playing.pause(); S.playing = null; } }
