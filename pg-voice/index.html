@@ -132,9 +132,11 @@
     <p class="hint" id="editOriginal"></p>
     <label>朗读正文<textarea id="editText" rows="3"></textarea></label>
     <label>平江拼音<textarea id="editPy" rows="2"></textarea></label>
+    <label class="chk"><input type="checkbox" id="autoIpa" checked> 改拼音时自动更新 IPA</label>
     <label>IPA<textarea id="editIpa" rows="2"></textarea></label>
+    <p class="hint" id="ipaWarn"></p>
     <label>修改理由（可不填）<textarea id="editNote" rows="2"></textarea></label>
-    <p class="hint">修改只存在本机，编号不变；每条录音按录音当时的文字导出。修改会随 ZIP 导出为“例句修改.csv”，可据此改回清单。</p>
+    <p class="hint">修改只存在本机，编号不变；每条录音按录音当时的文字导出。修改会随 ZIP 导出为“例句修改记录.csv”，可据此改回清单。</p>
     <div class="btns"><button value="cancel">取消</button><button value="restore">恢复原文</button><button value="ok" class="primary">保存修改</button></div>
   </form>
 </dialog>

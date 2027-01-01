@@ -6,7 +6,7 @@
  * 存储：IndexedDB（本机，库名 pg-voice，与 1.0.5 兼容），刷新或退出后可继续
  */
 'use strict';
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '1.2.3';
 const TASKS_URL = 'data/tasks.json';
 const NAS_DEFAULT = 'https://ug.link/dxp8800plus-0fd/filemgr/collect-invite/?id=011466736dc14620a1eb0e848aa92205';
 const $ = s => document.querySelector(s);
@@ -44,7 +44,7 @@ const S = {
   kind: 'sentence', g: null, idx: 0,
   edits: {}, status: {},
   audio: { stream: null, ctx: null, src: null, node: null, sink: null, chunks: [], rec: false, t0: 0, raf: 0, level: 0, track: null, frames: 0, mode: '', vad: null },
-  playing: null, pre: null, last: null, busy: false, capture: null, hfTimer: 0,
+  playing: null, pre: null, p2i: null, last: null, busy: false, capture: null, hfTimer: 0,
 };
 const pad2 = n => String(n).padStart(2, '0');
 const safeId = s => (s || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 16);
@@ -71,6 +71,7 @@ async function boot() {
     if (!r.ok) throw new Error(r.status);
     S.data = await r.json();
   } catch (e) { $('#loading').textContent = '调查清单载入失败：' + e + '。请检查网络后刷新。'; return; }
+  try { const r2 = await fetch('data/py2ipa.json', { cache: 'no-cache' }); if (r2.ok) S.p2i = await r2.json(); } catch (_) {}
   S.groups = S.data.groups; S.items = S.data.items;
   for (const it of S.items) { (S.byGroup[it.g] ||= []).push(it); S.byId[it.id] = it; }
   const prof = (await DB.get('meta', 'profile')) || {};
@@ -190,6 +191,32 @@ function move(d) { if (S.busy || S.audio.rec) return; const n = S.idx + d; if (n
 function nextTodoIdx() { const a = S.byGroup[S.g]; for (let k = 1; k <= a.length; k++) { const i = (S.idx + k) % a.length; if (!S.status[a[i].id]) return i; } return -1; }
 function nextTodo() { if (S.busy || S.audio.rec) return; const i = nextTodoIdx(); if (i < 0) { alert('本组已全部完成。可以导出ZIP。'); return; } S.idx = i; render(); }
 
+
+/* ---------------- 拼音→IPA（按清单里已有的对应自动换算；音位标记） ---------------- */
+const PY_INI = ['zh', 'ch', 'sh', 'ng', 'b', 'p', 'm', 'f', 'd', 't', 'n', 'l', 'z', 'c', 's', 'g', 'k', 'h', 'x'];
+function sylIpa(s) {
+  const T = S.p2i; if (T.syl[s]) return T.syl[s];
+  let ini = '', fin = s;
+  for (const i of PY_INI) if (s.startsWith(i) && s.length > i.length) { ini = i; fin = s.slice(i.length); break; }
+  const I = ini ? T.ini[ini] : '';
+  if (ini && I == null) return null;
+  if (T.fin[fin] != null) return I + T.fin[fin];
+  const m = fin.match(/^(.*?)([1-6])$/);
+  if (m && T.fin0[m[1]] != null) return I + T.fin0[m[1]] + T.tone[m[2]];
+  return null;
+}
+function py2ipa(py) {
+  if (!S.p2i) return { ipa: null, bad: [] };
+  const bad = [];
+  const ipa = py.trim().split(/\s+/).filter(Boolean).map(tok => tok.split(/([/／])/).map(w => {
+    if (w === '/' || w === '／' || !w || w === '***') return w;
+    const ss = w.match(/[a-zâêô]+?(?:[1-6]|q)/g) || [];
+    if (ss.join('') !== w) { bad.push(w); return '［' + w + '］'; }
+    return ss.map(s => { const r = sylIpa(s); if (r == null) { bad.push(s); return '［' + s + '］'; } return r; }).join('');
+  }).join('')).join(' ');
+  return { ipa, bad };
+}
+
 /* ---------------- 修改本条 ---------------- */
 function editCurrent() {
   if (S.busy || S.audio.rec) return;
@@ -198,6 +225,14 @@ function editCurrent() {
   $('#editOriginal').textContent = '原文：' + orig.t;
   $('#editText').value = actual.t || ''; $('#editPy').value = actual.py || ''; $('#editIpa').value = actual.ipa || '';
   $('#editNote').value = S.edits[orig.id]?.note || '';
+  $('#ipaWarn').textContent = '';
+  $('#editPy').oninput = () => {
+    if (!$('#autoIpa').checked) return;
+    const r = py2ipa($('#editPy').value);
+    if (r.ipa == null) { $('#ipaWarn').textContent = 'IPA 对照表未载入，请手动修改 IPA。'; return; }
+    $('#editIpa').value = r.ipa;
+    $('#ipaWarn').textContent = r.bad.length ? '以下拼音在清单里没有对应，IPA 里用［］标出，请手动改：' + r.bad.join('、') : '';
+  };
   dlg.onclose = async () => {
     if (!['ok', 'restore'].includes(dlg.returnValue) || who !== S.spk) return;
     const updated = { ...S.edits };
