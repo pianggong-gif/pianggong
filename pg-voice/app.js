@@ -6,7 +6,7 @@
  * 存储：IndexedDB（本机，库名 pg-voice，与 1.0.5 兼容），刷新或退出后可继续
  */
 'use strict';
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 const TASKS_URL = 'data/tasks.json';
 const NAS_DEFAULT = 'https://ug.link/dxp8800plus-0fd/filemgr/collect-invite/?id=011466736dc14620a1eb0e848aa92205';
 const $ = s => document.querySelector(s);
@@ -55,7 +55,16 @@ const localDay = iso => { if (!iso) return ''; const d = new Date(iso); return `
 /* ---------------- 启动 ---------------- */
 async function boot() {
   $('#ver').textContent = 'v' + APP_VERSION;
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    // 有新版时：后台取新文件，取好后在不录音时自动刷新一次
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (reloaded) return; reloaded = true;
+      const go = () => (S.audio.rec || S.busy) ? setTimeout(go, 2000) : location.reload();
+      go();
+    });
+  }
   try { await DB.open(); } catch (e) { $('#loading').textContent = '本机存储不可用（可能是隐私模式）：' + e; return; }
   try {
     const r = await fetch(TASKS_URL, { cache: 'no-cache' });
